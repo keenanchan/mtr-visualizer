@@ -1,114 +1,145 @@
+# Secrets live in .env (see .env.example). Never commit .env.
+#
+# Only Grafana (3000) is published to the host. TimescaleDB and RabbitMQ
+# are reachable solely on the internal Docker network — publishing them
+# bypasses host firewalls like ufw and exposes them to internet scanners.
+# For ad-hoc DB access use: docker compose exec timescaledb psql -U postgres mtr
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   grafana:
-    image: grafana/grafana-oss:latest
+    image: grafana/grafana-oss:11.2.0
     container_name: grafana
+    restart: unless-stopped
+    logging: *default-logging
     ports:
       - "3000:3000"
     networks:
       - mtrnet
     environment:
-      GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_NAME: "Main Org."
       GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
     volumes:
       - grafana_data:/var/lib/grafana
-      - ./assets/geojson:/usr/share/grafana/public/custom
-      - ./assets/img/icons:/usr/share/grafana/public/img/icons/custom
+      - ./assets/geojson:/usr/share/grafana/public/custom:ro
+      - ./assets/img/icons:/usr/share/grafana/public/img/icons/custom:ro
     depends_on:
-      - timescaledb
+      timescaledb:
+        condition: service_healthy
 
   timescaledb:
     image: timescale/timescaledb-ha:pg14-latest
     container_name: timescaledb
-    restart: always
-    ports:
-      - "5432:5432"
+    restart: unless-stopped
+    logging: *default-logging
     networks:
       - mtrnet
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: mtr
       TIMESCALEDB_TELEMETRY: "off"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     volumes:
       - tsdata:/var/lib/postgresql/data
-      - ./db-init:/docker-entrypoint-initdb.d
-
-  data-service:
-    build: ./data-service
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-      timescaledb:
-        condition: service_started
-    networks:
-      - mtrnet
-    environment:
-      DB_HOST: timescaledb
-      DB_PORT: 5432
-      DB_NAME: mtr
-      DB_USER: postgres
-      DB_PASSWORD: postgres
-      RABBITMQ_HOST: rabbitmq
-    volumes:
-      - ./data-service/scripts:/scripts
-      - ./assets/geojson:/geojson
+      - ./db-init:/docker-entrypoint-initdb.d:ro
 
   rabbitmq:
-    image: rabbitmq:3-management
+    image: rabbitmq:3.13-management
     hostname: rabbit
     user: "rabbitmq"
-    ports:
-      - "5672:5672"
-      - "15672:15672"
+    restart: unless-stopped
+    logging: *default-logging
     networks:
       - mtrnet
     healthcheck:
-      test: ["CMD", "rabbitmqctl", "status"]
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
       timeout: 30s
       retries: 10
       start_period: 20s
     environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-mtr}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
       RABBITMQ_NODENAME: rabbit@rabbit
-  
-  producer:
-    build: ./producer
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-    restart: on-failure
-    networks:
-      - mtrnet
-    environment:
-      RABBITMQ_HOST: rabbitmq
-    volumes:
-      - ./line_station.py:/app/line_station.py:ro
-  
-  consumer:
-    build: ./consumer
+
+  data-service:
+    build: ./data-service
+    restart: unless-stopped
+    logging: *default-logging
     depends_on:
       rabbitmq:
         condition: service_healthy
       timescaledb:
-        condition: service_started
-    restart: on-failure
+        condition: service_healthy
     networks:
       - mtrnet
     environment:
       DB_HOST: timescaledb
       DB_PORT: 5432
       DB_NAME: mtr
-      DB_USER: postgres
-      DB_PASSWORD: postgres
+      DB_USER: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-mtr}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
+    volumes:
+      - ./data-service/scripts:/scripts:ro
+      - ./assets/geojson:/geojson
+
+  producer:
+    build: ./producer
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - mtrnet
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-mtr}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
     volumes:
       - ./line_station.py:/app/line_station.py:ro
-  
+
+  consumer:
+    build: ./consumer
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    networks:
+      - mtrnet
+    environment:
+      DB_HOST: timescaledb
+      DB_PORT: 5432
+      DB_NAME: mtr
+      DB_USER: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-mtr}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
+    volumes:
+      - ./line_station.py:/app/line_station.py:ro
+
 networks:
   mtrnet:
     driver: bridge

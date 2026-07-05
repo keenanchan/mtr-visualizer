@@ -2,28 +2,19 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Set up dependencies
+# postgresql-client provides pg_isready for the startup wait loop.
+# All Python deps ship manylinux wheels, so no compiler toolchain is needed.
 COPY requirements.txt .
-RUN apt-get update && apt-get install -y postgresql-client libpq-dev gcc cron && \
-    pip install --no-cache-dir -r requirements.txt && \
-    apt-get clean
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends postgresql-client && \
+    rm -rf /var/lib/apt/lists/* && \
+    pip install --no-cache-dir -r requirements.txt
 
-# Set up cronjob to truncate train_eta_raw every two hours
-COPY clear_eta_raw_table.sh .
-COPY cronjob /etc/cron.d/clear_eta_raw_table
-
-# Set permissions, run
-RUN chmod 0644 /etc/cron.d/clear_eta_raw_table && \
-    crontab /etc/cron.d/clear_eta_raw_table
-
-# Create logfile
-RUN touch /var/log/cron.log
-
-# Run cron in background
-CMD cron -f
-
-# Copy entrypoint script
 COPY extract_from_raw.sh .
 
-# Run data processing loop
+RUN useradd --create-home app
+USER app
+
+ENV PYTHONUNBUFFERED=1
+
 ENTRYPOINT ["bash", "extract_from_raw.sh"]

@@ -1,10 +1,10 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 echo "Waiting until Postgres is ready..."
 
 # Loop until the DB responds
-until pg_isready -h timescaledb -p 5432 -U postgres; do
+until pg_isready -h "${DB_HOST:-timescaledb}" -p "${DB_PORT:-5432}" -U "${DB_USER:-postgres}"; do
   echo "Postgres is not ready yet..."
   sleep 0.5
 done
@@ -42,5 +42,5 @@ python3 /scripts/compute_station_progress.py
 echo "Station progress computed."
 echo "Entering into MV loop..."
 
-# Enter materialized view loop
+# Enter materialized view refresh loop
 python3 /scripts/refresh_train_positions.py

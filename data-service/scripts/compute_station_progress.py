@@ -15,9 +15,9 @@ def main():
     conn = psycopg2.connect(
         host=os.getenv("DB_HOST", "localhost"),
         port=os.getenv("DB_PORT", 5432),
-        dbname=os.getenv("POSTGRES_DB", "mtr"),
-        user=os.getenv("POSTGRES_USER", "postgres"),
-        password=os.getenv("POSTGRES_PASSWORD", "postgres")
+        dbname=os.getenv("DB_NAME", "mtr"),
+        user=os.getenv("DB_USER", "postgres"),
+        password=os.getenv("DB_PASSWORD", "")
     )
 
     SQL_TABLE = """

@@ -7,4 +7,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY producer.py .
 
+RUN useradd --create-home app
+USER app
+
+ENV PYTHONUNBUFFERED=1
+
 CMD ["python", "producer.py"]
